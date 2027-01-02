@@ -454,6 +454,9 @@ class FishSpeechFastAR(nn.Module):
         from .fused_fast_ar import FusedFastAR
 
         max_batch = int(self._vllm_config.scheduler_config.max_num_seqs)
+        if self._vllm_config.speculative_config is not None:
+            # Verification runs the drafted and the following frame of each request in one batch.
+            max_batch *= 2
         fused = FusedFastAR(self, max_batch)
         fused.warmup((1, 2, 15, 16, max_batch - 1, max_batch))
         self._fused = fused
@@ -558,12 +561,14 @@ class FishSpeechFastAR(nn.Module):
         top_p: float = 0.9,
         seed: int | None = None,
         generator: torch.Generator | None = None,
+        uniforms: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Predict residual codebook codes 0..num_codebooks-1 autoregressively.
 
         Args:
             slow_ar_hidden: [B, hidden_size] last hidden state from Slow AR.
             semantic_token_id: [B] or [B, 1] sampled semantic token IDs (in vocab space).
+            uniforms: noise from ``FusedFastAR.draw_uniforms``, read by the fused path only.
 
         Returns:
             all_codes: [B, num_codebooks] codes for codebooks 0..num_codebooks-1.
@@ -597,6 +602,7 @@ class FishSpeechFastAR(nn.Module):
                     top_k=top_k,
                     top_p=top_p,
                     generator=generator,
+                    uniforms=uniforms,
                 )
 
         all_codes = torch.empty(bsz, num_cb, dtype=torch.long, device=device)

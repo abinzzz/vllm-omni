@@ -197,6 +197,10 @@ def register_omni_models_to_vllm():
 
     from vllm.v1.worker.gpu.spec_decode.speculator_config import register_speculative_method
 
+    from vllm_omni.model_executor.models.fish_speech.spec_config import (
+        FISH_SPEECH_SPEC_METHOD,
+        FishSpeechSpeculatorConfig,
+    )
     from vllm_omni.model_executor.models.higgs_audio_v3.spec_config import (
         HIGGS_AUDIO_SPEC_METHOD,
         HiggsAudioSpeculatorConfig,
@@ -206,6 +210,7 @@ def register_omni_models_to_vllm():
         Qwen3TTSSpeculatorConfig,
     )
 
+    register_speculative_method(FISH_SPEECH_SPEC_METHOD, FishSpeechSpeculatorConfig)
     register_speculative_method(HIGGS_AUDIO_SPEC_METHOD, HiggsAudioSpeculatorConfig)
     register_speculative_method(QWEN3_TTS_SPEC_METHOD, Qwen3TTSSpeculatorConfig)
 

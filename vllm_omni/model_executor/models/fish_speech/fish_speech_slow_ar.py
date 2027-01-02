@@ -657,6 +657,20 @@ class FishSpeechSlowARForConditionalGeneration(nn.Module):
             self._eager_text_step = step
         return step
 
+    @property
+    def mtp_accepts_per_row_generators(self) -> bool:
+        """The fused Fast AR draws each row from its own generator and runs the batch at once."""
+        return self.fast_ar._fused is not None
+
+    def mrv2_custom_sampler(self, sampler: Any) -> tuple[Any, None] | None:
+        """Verify drafted frames where the next token is sampled."""
+        if self.vllm_config.speculative_config is None:
+            return None
+        from .spec_decode import FishSpeechSampler
+
+        self.frame_sampler = FishSpeechSampler(sampler)
+        return self.frame_sampler, None
+
     def mtp_frame_valid(self, semantic_ids: torch.Tensor) -> torch.Tensor:
         return (semantic_ids >= self._semantic_begin_id) & (semantic_ids <= self._semantic_end_id)
 
@@ -693,6 +707,8 @@ class FishSpeechSlowARForConditionalGeneration(nn.Module):
         temperature = kwargs.get("temperature")
         top_k = kwargs.get("top_k")
         top_p = kwargs.get("top_p")
+        generators = kwargs.get("generators")
+        uniforms = kwargs.get("uniforms") if generators is None else self.fast_ar._fused.draw_uniforms(generators)
         audio_codes = self.fast_ar(
             slow_ar_hidden=past_hidden,
             semantic_token_id=input_ids.reshape(bsz),
@@ -702,10 +718,16 @@ class FishSpeechSlowARForConditionalGeneration(nn.Module):
             top_p=0.9 if top_p is None else float(top_p),
             seed=seed,
             generator=kwargs.get("generator"),
+            uniforms=uniforms,
         )  # [B, num_codebooks]
+        return self.embed_frame(input_ids, input_embeds, audio_codes), audio_codes.to(dtype=torch.long)
 
-        # Add codebook embeddings to the input embedding (from preprocess).
-        # This ensures the Slow AR sees codes from FastAR(hidden_{t-1}).
+    def embed_frame(
+        self, input_ids: torch.Tensor, input_embeds: torch.Tensor, audio_codes: torch.Tensor
+    ) -> torch.Tensor:
+        """Add a frame's codebook embeddings to its token embedding: the next Slow AR input."""
+        bsz, dev = int(audio_codes.shape[0]), input_embeds.device
+        input_ids = input_ids.reshape(bsz, 1)
         inputs_embeds_out = input_embeds.reshape(bsz, -1).clone()
 
         semantic_mask = (input_ids[:, 0] >= self._semantic_begin_id) & (input_ids[:, 0] <= self._semantic_end_id)
@@ -715,9 +737,7 @@ class FishSpeechSlowARForConditionalGeneration(nn.Module):
         ).unsqueeze(0)
         codebook_sum = self.codebook_embeddings(semantic_codes + offsets).sum(dim=1).to(dtype=torch.bfloat16)
         norm_embeds = (inputs_embeds_out + codebook_sum) / math.sqrt(self._num_codebooks + 1)
-        inputs_embeds_out = torch.where(semantic_mask.unsqueeze(-1), norm_embeds, inputs_embeds_out)
-
-        return inputs_embeds_out, audio_codes.to(dtype=torch.long)
+        return torch.where(semantic_mask.unsqueeze(-1), norm_embeds, inputs_embeds_out)
 
     # -------------------- Prompt length estimation --------------------
 

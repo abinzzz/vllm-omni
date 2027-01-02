@@ -1,0 +1,15 @@
+# Fish Speech S2 Pro with INT8 drafts (opt-in). Start the server with VLLM_BATCH_INVARIANT=1.
+base_config: fish_qwen3_omni.yaml
+
+connectors:
+  connector_of_shared_memory:
+    extra:
+      fish_speech_fused_fast_ar: true
+
+stages:
+  - stage_id: 0
+    async_scheduling: true
+    attention_backend: FLASH_ATTN
+    speculative_config:
+      method: fish_speech_int8
+      num_speculative_tokens: 1

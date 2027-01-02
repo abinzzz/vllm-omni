@@ -95,8 +95,8 @@ def _select_backlog_chunk_size(
     return backlog_chunk_size
 
 
-def _extract_last_frame(multimodal_output: dict[str, Any]) -> torch.Tensor | None:
-    """Extract the last frame of audio codes from the multimodal output."""
+def _extract_frames(multimodal_output: dict[str, Any]) -> list[torch.Tensor]:
+    """The step's new frames: the valid rows when every row is marked, else the last row."""
     codes = multimodal_output.get("codes")
     meta = multimodal_output.get("meta")
     if isinstance(codes, Mapping) and "audio" in codes:
@@ -106,8 +106,11 @@ def _extract_last_frame(multimodal_output: dict[str, Any]) -> torch.Tensor | Non
         audio_codes = multimodal_output.get("audio_codes")
         valid = multimodal_output.get("audio_code_valid")
     if not isinstance(audio_codes, torch.Tensor) or audio_codes.numel() == 0:
-        return None
+        return []
     if audio_codes.ndim == 2:
+        if isinstance(valid, torch.Tensor) and valid.numel() == audio_codes.shape[0]:
+            rows = audio_codes[valid.reshape(-1).to(device=audio_codes.device, dtype=torch.bool)]
+            return list(rows.to(device="cpu", dtype=torch.long))
         frame = audio_codes[-1]
         if isinstance(valid, torch.Tensor) and valid.numel() > 0:
             is_valid = bool(valid.reshape(-1)[-1].item())
@@ -116,10 +119,10 @@ def _extract_last_frame(multimodal_output: dict[str, Any]) -> torch.Tensor | Non
         else:
             is_valid = bool(frame.any().item())
         if frame.numel() == 0 or not is_valid:
-            return None
-        return frame.to(device="cpu", dtype=torch.long).reshape(-1)
+            return []
+        return [frame.to(device="cpu", dtype=torch.long).reshape(-1)]
     if audio_codes.ndim == 1:
-        return audio_codes.to(device="cpu", dtype=torch.long).reshape(-1)
+        return [audio_codes.to(device="cpu", dtype=torch.long).reshape(-1)]
     raise ValueError(f"Invalid audio_codes shape for Fish Speech async_chunk: {tuple(audio_codes.shape)}")
 
 
@@ -139,10 +142,12 @@ def slow_ar_to_dac_decoder_async_chunk(
     finished = bool(is_finished or request.is_finished())
     cfg = _get_connector_extra(transfer_manager)
 
+    appended = 0
     if isinstance(multimodal_output, Mapping):
-        frame = _extract_last_frame(multimodal_output)
-        if frame is not None:
-            transfer_manager.code_prompt_token_ids[request_id].append(frame.detach())
+        frames = _extract_frames(multimodal_output)
+        appended = len(frames)
+        if frames:
+            transfer_manager.code_prompt_token_ids[request_id].extend(frames)
     elif not finished:
         return None
 
@@ -216,8 +221,10 @@ def slow_ar_to_dac_decoder_async_chunk(
     if not finished and pending < target_chunk_size:
         return None
 
+    # A step can add two frames. Cut where adding them one at a time would have.
+    end = length if finished else max(emitted_frames + target_chunk_size, length - max(appended - 1, 0))
     left_context_size = min(emitted_frames, left_context_size_config)
-    window_frames = transfer_manager.code_prompt_token_ids[request_id][emitted_frames - left_context_size : length]
+    window_frames = transfer_manager.code_prompt_token_ids[request_id][emitted_frames - left_context_size : end]
 
     # Pack into codebook-major codes. The tensor path avoids expanding codec
     # indices into Python ints across the connector boundary; Stage1 schedules
@@ -230,7 +237,7 @@ def slow_ar_to_dac_decoder_async_chunk(
     else:
         code_predictor_codes = codes_qf.reshape(-1)
 
-    state["emitted_frames"] = length
+    state["emitted_frames"] = end
     state["terminal_sent"] = finished
     return OmniPayloadStruct(
         codes=CodesStruct(audio=code_predictor_codes),

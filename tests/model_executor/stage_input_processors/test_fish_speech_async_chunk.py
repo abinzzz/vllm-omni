@@ -358,3 +358,38 @@ def test_mrv2_dac_stream_preserves_each_frame_across_overlapping_windows():
 
     assert bool(payload.meta.finished)
     torch.testing.assert_close(torch.cat(chunks), torch.arange(320, dtype=torch.float32).repeat_interleave(2))
+
+
+@pytest.mark.parametrize("backlog", [0, 6])
+@pytest.mark.parametrize("steps", [[1] * 23, [2] * 11 + [1], [1, 2, 2, 1, 2, 1, 1, 2, 2, 2, 1, 2, 2, 2]])
+def test_steps_with_two_frames_send_the_same_chunks(steps, backlog):
+    """A rejected row is marked invalid and a step of two frames is cut where two steps of one would be."""
+    manager = _make_transfer_manager(
+        chunk_frames=5, left_context=3, initial_chunk_frames=2, backlog_chunk_frames=backlog, backlog_load_threshold=0
+    )
+    frames = iter(torch.arange(1, 1 + 23 * 3).view(23, 3))
+    sent = []
+    for count in [*steps, 0]:
+        rows = torch.zeros(2, 3, dtype=torch.long)
+        for row in range(count):
+            rows[row] = next(frames)
+        payload = slow_ar_to_dac_decoder_async_chunk(
+            manager,
+            {"codes": {"audio": rows}, "meta": {"codec_frame_valid": torch.arange(2) < count}},
+            _make_request(finished=count == 0),
+            is_finished=count == 0,
+        )
+        if payload is not None:
+            sent.append((payload.codes.audio.tolist(), payload.meta.left_context_size))
+
+    single = _make_transfer_manager(
+        chunk_frames=5, left_context=3, initial_chunk_frames=2, backlog_chunk_frames=backlog, backlog_load_threshold=0
+    )
+    expected = []
+    for index in range(24):
+        last = index == 23
+        row = {} if last else {"audio_codes": torch.arange(1, 4)[None] + 3 * index}
+        payload = slow_ar_to_dac_decoder_async_chunk(single, row, _make_request(finished=last), is_finished=last)
+        if payload is not None:
+            expected.append((payload.codes.audio.tolist(), payload.meta.left_context_size))
+    assert sent == expected

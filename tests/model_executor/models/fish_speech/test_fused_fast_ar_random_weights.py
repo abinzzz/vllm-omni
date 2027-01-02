@@ -164,3 +164,20 @@ def test_captured_graph_uses_reloaded_weights(fast_ar):
     after = captured.clone()
     torch.testing.assert_close(after, fused_logits(fused, *inputs), rtol=0, atol=1e-3)
     assert float((after.float() - before.float()).abs().mean()) > 0.1
+
+
+def _seeded(count):
+    return [torch.Generator(device=DEV).manual_seed(seed) for seed in range(count)]
+
+
+def test_rows_do_not_depend_on_their_batch(fast_ar, monkeypatch):
+    """One seed gives one row the same codes alone and in a batch, as verification needs."""
+    monkeypatch.setenv("VLLM_BATCH_INVARIANT", "1")
+    fused = fast_ar._fused
+    hid, sem, _ = _inputs(MAX_BATCH, seed=51)
+    together = fused.run(hid, sem, uniforms=fused.draw_uniforms(_seeded(MAX_BATCH)), **SAMPLING)
+    alone = [
+        fused.run(hid[row : row + 1], sem[row : row + 1], generator=generator, **SAMPLING)
+        for row, generator in enumerate(_seeded(MAX_BATCH))
+    ]
+    assert torch.equal(together, torch.cat(alone))
